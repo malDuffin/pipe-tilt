@@ -15,12 +15,16 @@ function Lights() {
   const pulse = useRef(0);
   const p1 = useRef<THREE.PointLight>(null);
   const p2 = useRef<THREE.PointLight>(null);
+  const { scene } = useThree();
+  const fogIn = useMemo(() => new THREE.Color("#0a1428"), []);
+  const fogOut = useMemo(() => new THREE.Color("#1c0814"), []);
 
   useFrame((_, dt) => {
     pulse.current += dt;
-    const { surfaceBlend, speed, phase, playerAngle, trapdoor } =
+    const { surfaceBlend, speed, phase, playerAngle, trapdoor, overdriveUntil } =
       useGameStore.getState();
-    const boost = phase === "playing" ? 1 + speed * 0.02 : 1;
+    const od = performance.now() < overdriveUntil ? 1.35 : 1;
+    const boost = (phase === "playing" ? 1 + speed * 0.02 : 1) * od;
     const flipMid =
       trapdoor?.outcome === "flipping"
         ? Math.sin(trapdoor.flipT * Math.PI)
@@ -28,7 +32,7 @@ function Lights() {
     const flipBoost = 1 + flipMid * 0.55;
     if (p1.current) {
       p1.current.intensity =
-        (3.2 + Math.sin(pulse.current * 3) * 0.6) * boost * flipBoost;
+        (3.6 + Math.sin(pulse.current * 3) * 0.7) * boost * flipBoost;
       p1.current.color.lerpColors(
         new THREE.Color("#2ee6c5"),
         new THREE.Color("#ff6b9d"),
@@ -43,8 +47,10 @@ function Lights() {
     }
     if (p2.current) {
       p2.current.intensity =
-        (2.4 + Math.cos(pulse.current * 2.2) * 0.5) * boost * flipBoost;
+        (2.6 + Math.cos(pulse.current * 2.2) * 0.5) * boost * flipBoost;
     }
+    const fog = scene.fog as THREE.Fog | null;
+    if (fog) fog.color.copy(fogIn).lerp(fogOut, surfaceBlend);
   });
 
   return (
@@ -52,8 +58,8 @@ function Lights() {
       <color attach="background" args={["#08101f"]} />
       {/* 3× prior fog range (was near 40 / far 160) */}
       <fog attach="fog" args={["#0a1428", 120, 480]} />
-      <ambientLight intensity={0.95} color="#c8dcff" />
-      <directionalLight position={[4, 8, 5]} intensity={1.5} color="#ffffff" />
+      <ambientLight intensity={0.55} color="#c8dcff" />
+      <directionalLight position={[4, 8, 5]} intensity={1.15} color="#ffffff" />
       <pointLight
         ref={p1}
         position={[0, -2.2, 1.5]}
@@ -74,7 +80,7 @@ function Lights() {
         color="#7ec8ff"
         distance={140}
       />
-      <hemisphereLight args={["#7aa8e0", "#12081c", 0.85]} />
+      <hemisphereLight args={["#7aa8e0", "#12081c", 0.7]} />
     </>
   );
 }
@@ -123,6 +129,7 @@ function CameraRig() {
       reducedMotion,
       trapdoor,
       flipSettle,
+      jumpY,
     } = store;
 
     const shakeAmt = reducedMotion ? 0 : trauma * trauma;
@@ -148,7 +155,9 @@ function CameraRig() {
     if (_right.current.lengthSq() < 0.01) _right.current.set(1, 0, 0);
     _fwd.current.crossVectors(_right.current, _up.current).normalize();
 
-    const torso = THREE.MathUtils.lerp(0.55, 0.7, b);
+    const slideDrop = store.sliding ? 0.32 : 0;
+    const torso =
+      THREE.MathUtils.lerp(0.55, 0.7, b) + jumpY * 0.55 - slideDrop;
     const focusX = fx + _up.current.x * torso;
     const focusY = fy + _up.current.y * torso;
     const focusZ = fz;
@@ -322,6 +331,46 @@ function EnvironmentFX() {
   );
 }
 
+function EnergyCore() {
+  const mat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: "#2ee6c5",
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    [],
+  );
+  const spin = useRef<THREE.Group>(null);
+  useFrame((_, dt) => {
+    const { surfaceBlend, speed, phase } = useGameStore.getState();
+    mat.color.lerpColors(
+      new THREE.Color("#2ee6c5"),
+      new THREE.Color("#ff6b9d"),
+      surfaceBlend,
+    );
+    mat.opacity =
+      0.12 +
+      Math.min(0.22, speed * 0.006) +
+      (phase === "playing" ? 0.04 : 0.02);
+    if (spin.current) spin.current.rotation.z += dt * (0.35 + speed * 0.03);
+  });
+  return (
+    <group ref={spin}>
+      <mesh
+        material={mat}
+        rotation={[Math.PI / 2, 0, 0]}
+        position={[0, 0, -90]}
+      >
+        <cylinderGeometry args={[0.14, 0.14, 240, 10, 1, true]} />
+      </mesh>
+    </group>
+  );
+}
+
 function NeonPipe() {
   const group = useRef<THREE.Group>(null);
   const segs = useRef<(THREE.Group | null)[]>([]);
@@ -335,11 +384,60 @@ function NeonPipe() {
   const COUNT = 42;
   const LEN = 6.5;
 
-  const mats = useMemo(
-    () => ({
-      rimA: new THREE.MeshBasicMaterial({ color: COLORS.pipeRim }),
-      rimB: new THREE.MeshBasicMaterial({ color: COLORS.pipeOutside }),
-      strut: new THREE.MeshBasicMaterial({ color: "#6aa8e0" }),
+  const mats = useMemo(() => {
+    const glassIn = new THREE.MeshPhysicalMaterial({
+      color: "#9ad8ff",
+      metalness: 0.08,
+      roughness: 0.08,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      premultipliedAlpha: true,
+      clearcoat: 1,
+      clearcoatRoughness: 0.08,
+      ior: 1.45,
+      thickness: 0.4,
+      specularIntensity: 1,
+      specularColor: new THREE.Color("#e4f7ff"),
+      emissive: new THREE.Color("#14344c"),
+      emissiveIntensity: 0.32,
+    });
+    const glassOut = new THREE.MeshPhysicalMaterial({
+      color: "#ff9ec0",
+      metalness: 0.08,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      premultipliedAlpha: true,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.12,
+      ior: 1.4,
+      thickness: 0.55,
+      specularIntensity: 1,
+      specularColor: new THREE.Color("#ffd4e8"),
+      emissive: new THREE.Color("#2a1020"),
+      emissiveIntensity: 0.2,
+    });
+    const neon = (
+      color: string,
+      emissive: string,
+      intensity: number,
+    ) =>
+      new THREE.MeshStandardMaterial({
+        color,
+        emissive,
+        emissiveIntensity: intensity,
+        roughness: 0.28,
+        metalness: 0.45,
+      });
+    return {
+      rimA: neon("#d8fff6", COLORS.pipeRim, 2.5),
+      rimB: neon("#ffd0e4", COLORS.pipeOutside, 2.1),
+      strut: neon("#c8e4ff", "#6aa8e0", 1.1),
+      rail: neon("#ffe9a8", COLORS.coin, 1.6),
       guideIn: new THREE.MeshBasicMaterial({
         color: "#50ffc8",
         transparent: true,
@@ -352,21 +450,8 @@ function NeonPipe() {
         opacity: 0.15,
         depthWrite: false,
       }),
-      rail: new THREE.MeshBasicMaterial({ color: "#ffd166" }),
-      shell: new THREE.MeshBasicMaterial({
-        color: "#1a3a62",
-        transparent: true,
-        opacity: 0.32,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-      shellOuter: new THREE.MeshBasicMaterial({
-        color: COLORS.pipeOutside,
-        transparent: true,
-        opacity: 0.12,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
+      shell: glassIn,
+      shellOuter: glassOut,
       chevronIn: new THREE.MeshBasicMaterial({
         color: "#2ee6c5",
         transparent: true,
@@ -379,9 +464,10 @@ function NeonPipe() {
         opacity: 0.15,
         depthWrite: false,
       }),
-    }),
-    [],
-  );
+      _glassIn: new THREE.Color("#9ad8ff"),
+      _glassOut: new THREE.Color("#ff8ab0"),
+    };
+  }, []);
 
   if (offsets.current.length === 0) {
     for (let i = 0; i < COUNT; i++) offsets.current[i] = i * LEN;
@@ -412,16 +498,16 @@ function NeonPipe() {
     }
 
     const b = surfaceBlend;
-    mats.rimA.color.set(b < 0.5 ? COLORS.pipeRim : COLORS.pipeOutside);
-    mats.rimB.color.set(b < 0.5 ? COLORS.pipeOutside : "#ffd166");
-    mats.shell.color.set(
-      new THREE.Color("#1a3a62").lerp(new THREE.Color("#2a1028"), b),
-    );
-    mats.shell.opacity = 0.36 * (1 - b * 0.95);
-    mats.shellOuter.opacity = 0.06 + b * 0.18;
-    mats.shellOuter.color.set(
-      new THREE.Color("#ff6b9d").lerp(new THREE.Color("#ffb3d0"), b),
-    );
+    mats.rimA.color.set(b < 0.5 ? "#d8fff6" : "#ffd0e4");
+    mats.rimA.emissive.set(b < 0.5 ? COLORS.pipeRim : COLORS.pipeOutside);
+    mats.rimB.color.set(b < 0.5 ? "#ffd0e4" : "#ffe9a8");
+    mats.rimB.emissive.set(b < 0.5 ? COLORS.pipeOutside : "#ffd166");
+    mats.shell.color.copy(mats._glassIn).lerp(mats._glassOut, b * 0.55);
+    mats.shell.opacity = 0.18 * (1 - b * 0.28);
+    mats.shell.emissiveIntensity = 0.22 + (1 - b) * 0.1;
+    mats.shellOuter.color.copy(mats._glassOut).lerp(mats._glassIn, (1 - b) * 0.35);
+    mats.shellOuter.opacity = 0.08 + b * 0.18;
+    mats.shellOuter.emissiveIntensity = 0.12 + b * 0.14;
     mats.chevronIn.opacity =
       (0.5 + Math.sin(pulse.current * 4) * 0.2) * (1 - b);
     mats.chevronOut.opacity =
@@ -464,7 +550,7 @@ function NeonPipe() {
                 PIPE_RADIUS * 0.98,
                 PIPE_RADIUS * 0.98,
                 LEN * 0.96,
-                10,
+                28,
                 1,
                 true,
               ]}
@@ -480,7 +566,7 @@ function NeonPipe() {
                 PIPE_RADIUS * 1.08,
                 PIPE_RADIUS * 1.08,
                 LEN * 0.96,
-                12,
+                28,
                 1,
                 true,
               ]}
@@ -621,6 +707,9 @@ export function GameCanvas() {
         frameloop="always"
         onCreated={({ gl }) => {
           gl.setClearColor(new THREE.Color("#08101f"), 1);
+          gl.toneMapping = THREE.ACESFilmicToneMapping;
+          gl.toneMappingExposure = 1.12;
+          gl.outputColorSpace = THREE.SRGBColorSpace;
           gl.xr.enabled = true;
         }}
       >
@@ -628,6 +717,7 @@ export function GameCanvas() {
           <XRBridge />
           <Lights />
           <EnvironmentFX />
+          <EnergyCore />
           <NeonPipe />
           <TrapdoorMesh />
           <Pickups />

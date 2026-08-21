@@ -1,16 +1,19 @@
 import { useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { useGameStore, type SurfaceMode } from "@/store/gameStore";
+import { useGameStore, vaultInput, type SurfaceMode } from "@/store/gameStore";
 import {
   BASE_SPEED,
   FLIP_HOLD,
   FLIP_THRESHOLD,
+  JUMP_G,
+  JUMP_V0,
   MAX_SPEED,
   PIPE_FROM_PLAYER,
   PIPE_INPUT_ASSIST,
   PLAYER_MAX_ANGLE,
   PLAYER_RETURN,
   PLAYER_SLIDE,
+  SLIDE_MS,
   SURFACE_INSIDE_BASE,
   SURFACE_OUTSIDE_BASE,
   SURFACE_SWAP_IFRAMES,
@@ -20,9 +23,18 @@ import {
   TRAPDOOR_HALF_WIDTH,
   TRAPDOOR_HIT_Z,
   TRAPDOOR_WARN_DIST,
+  PERFECT_HATCH_SCORE,
 } from "./constants";
 import { homeOffset } from "./surfaceMath";
-import { sfxFlip, sfxWhoosh } from "@/lib/audio";
+import {
+  sfxFlip,
+  sfxJump,
+  sfxLand,
+  sfxPerfect,
+  sfxSlide,
+  sfxWhoosh,
+  tickEngine,
+} from "@/lib/audio";
 
 function smoothstep(edge0: number, edge1: number, x: number) {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -64,6 +76,9 @@ function playerWorldAngle(playerAngle: number, blend: number) {
 /**
  * Trapdoor flips: lock lean, only radius/feet change.
  * Next hatch is spawned far ahead so the mesh is always visible down the tube.
+ *
+ * Vault: swipe up jumps a low bar; swipe down ducks under a hanging bar.
+ * Reverse swipe returns to standing Y first — then the other move from there.
  */
 export function GameLoop() {
   const scoreAcc = useRef(0);
@@ -73,6 +88,7 @@ export function GameLoop() {
   const lastRunId = useRef(-1);
   const hatchCount = useRef(0);
   const settleSpeedFrom = useRef(12);
+  const slideLeft = useRef(0);
 
   useFrame((_, rawDt) => {
     let dt = Math.min(rawDt, 0.1);
@@ -90,6 +106,10 @@ export function GameLoop() {
       store.setFlipSettle(Math.max(0, store.flipSettle - dt * 1.35));
     }
     store.pruneFloaters();
+    tickEngine(
+      store.phase === "playing" ? store.speed : store.phase === "menu" ? 10 : 0,
+      store.phase === "playing" || store.phase === "menu",
+    );
 
     if (store.phase === "menu") {
       const t = performance.now() * 0.001;
@@ -101,6 +121,11 @@ export function GameLoop() {
       store.setSurfaceBlend(0.5 + Math.sin(t * 0.35) * 0.5);
       store.setSurface(store.surfaceBlend > 0.5 ? "outside" : "inside");
       store.setHatchSteer(0);
+      store.setJumpState(0, 0);
+      store.setSliding(false);
+      slideLeft.current = 0;
+      vaultInput.jump = false;
+      vaultInput.slide = false;
       return;
     }
 
@@ -119,6 +144,11 @@ export function GameLoop() {
       store.setSurfaceBlend(0);
       store.setHatchSteer(0);
       store.setFlipSettle(0);
+      store.setJumpState(0, 0);
+      store.setSliding(false);
+      slideLeft.current = 0;
+      vaultInput.jump = false;
+      vaultInput.slide = false;
     }
 
     if (performance.now() < store.hitStopUntil) {
@@ -133,6 +163,11 @@ export function GameLoop() {
     const steer = tilt * sideSign;
 
     if (flipping && trapdoor) {
+      store.setJumpState(0, 0);
+      store.setSliding(false);
+      slideLeft.current = 0;
+      vaultInput.jump = false;
+      vaultInput.slide = false;
       store.setPlayerAngle(trapdoor.flipLean);
 
       const flipT = Math.min(1, trapdoor.flipT + dt / trapdoor.duration);
@@ -198,6 +233,71 @@ export function GameLoop() {
     nextPlayer = clamp(nextPlayer, -PLAYER_MAX_ANGLE, PLAYER_MAX_ANGLE);
     store.setPlayerAngle(nextPlayer);
 
+    const now = performance.now();
+    let jumpY = store.jumpY;
+    let jumpV = store.jumpV;
+    let sliding = store.sliding;
+    const grounded = jumpY <= 0.04 && jumpV <= 0.05;
+
+    const wantJump = vaultInput.jump;
+    const wantSlide = vaultInput.slide;
+    vaultInput.jump = false;
+    vaultInput.slide = false;
+
+    // Swipe ↑ from standing = jump. Swipe ↑ while ducking = stand back up.
+    // Swipe ↓ from standing = duck. Swipe ↓ high in the air = land back to Y.
+    // Opposite action is never queued — a fresh swipe from standing starts it.
+    if (wantJump) {
+      if (sliding) {
+        sliding = false;
+        slideLeft.current = 0;
+        store.setSliding(false);
+        jumpY = 0;
+        jumpV = 0;
+      } else if (grounded) {
+        jumpV = JUMP_V0;
+        jumpY = 0.08;
+        sfxJump();
+      }
+    } else if (wantSlide) {
+      if (!grounded && jumpY > 0.2) {
+        jumpY = 0;
+        jumpV = 0;
+        sfxLand();
+      } else {
+        jumpY = 0;
+        jumpV = 0;
+        const fresh = !sliding;
+        sliding = true;
+        slideLeft.current = SLIDE_MS / 1000;
+        store.setSliding(true, now + SLIDE_MS);
+        if (fresh) sfxSlide();
+      }
+    }
+
+    if (sliding) {
+      jumpY = 0;
+      jumpV = 0;
+      slideLeft.current -= dt;
+    }
+
+    if (jumpY > 0 || jumpV !== 0) {
+      const wasAir = jumpY > 0.05;
+      jumpV -= JUMP_G * dt;
+      jumpY += jumpV * dt;
+      if (jumpY <= 0) {
+        jumpY = 0;
+        jumpV = 0;
+        if (wasAir) sfxLand();
+      }
+    }
+    store.setJumpState(jumpY, jumpV);
+    if (sliding && slideLeft.current <= 0) {
+      store.setSliding(false);
+      sliding = false;
+      slideLeft.current = 0;
+    }
+
     const pipeMul = 1 - settle * 0.75;
     const pipeOmega =
       -(nextPlayer * PIPE_FROM_PLAYER + steer * PIPE_INPUT_ASSIST) * pipeMul;
@@ -205,12 +305,16 @@ export function GameLoop() {
     store.setPipeAngle(newPipeAngle);
 
     const t = distance / 600;
-    const outBoost = store.surface === "outside" ? 1.08 : 1;
+    const outBoost = store.surface === "outside" ? 1.1 : 1;
+    const od =
+      performance.now() < store.overdriveUntil ? 1.18 : 1;
     let newSpeed =
       Math.min(
         MAX_SPEED,
         BASE_SPEED + t * 18 + Math.min(store.coins * 0.05, 4),
-      ) * outBoost;
+      ) *
+      outBoost *
+      od;
 
     if (settle > 0.001) {
       const land = smootherstep(1 - settle);
@@ -308,6 +412,7 @@ export function GameLoop() {
       if (Math.abs(remain) <= TRAPDOOR_HIT_Z && aligned) {
         const flipLean = clamp(nextPlayer, -PLAYER_MAX_ANGLE, PLAYER_MAX_ANGLE);
         const flipWorld = flipLean;
+        const perfect = Math.abs(err) < td.halfWidth * 0.28;
         store.patchTrapdoor({
           outcome: "flipping",
           flipT: 0,
@@ -318,10 +423,16 @@ export function GameLoop() {
         });
         store.setPlayerAngle(flipLean);
         store.triggerFlipJuice();
-        sfxFlip();
+        if (perfect) {
+          sfxPerfect();
+          store.addScore(PERFECT_HATCH_SCORE);
+          store.pushFloater("PERFECT FLIP", "#ffd166");
+        } else {
+          sfxFlip();
+          store.pushFloater("TRAPDOOR!", "#ffd166");
+        }
         store.addScore(td.manual ? 50 : 40);
         store.setInvincible(TRAPDOOR_FLIP_DURATION * 1000 + 400);
-        store.pushFloater("TRAPDOOR!", "#ffd166");
         store.setHatchSteer(0);
       } else if (newDist > td.dist + TRAPDOOR_HIT_Z + 0.8) {
         store.setTrapdoor(null);

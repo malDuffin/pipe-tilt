@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Coins,
   Hand,
   Headset,
   Heart,
   Keyboard,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   ScanFace,
   Smartphone,
+  Shield,
+  Sparkles,
   Trophy,
   Zap,
 } from "lucide-react";
@@ -51,6 +56,7 @@ export function GameOverlay() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [trackingOn, setTrackingOn] = useState(false);
   const [gyroOn, setGyroOn] = useState(false);
+  const [gyroOverlayOn, setGyroOverlayOn] = useState(false);
 
   const phase = useGameStore((s) => s.phase);
   const score = useGameStore((s) => s.score);
@@ -75,6 +81,9 @@ export function GameOverlay() {
   const surfaceWarn = useGameStore((s) => s.surfaceWarn);
   const surfaceWarnProgress = useGameStore((s) => s.surfaceWarnProgress);
   const hatchSteer = useGameStore((s) => s.hatchSteer);
+  const magnetUntil = useGameStore((s) => s.magnetUntil);
+  const shieldUntil = useGameStore((s) => s.shieldUntil);
+  const overdriveUntil = useGameStore((s) => s.overdriveUntil);
 
   const xr = useWebXR();
   useTiltInput(true);
@@ -95,6 +104,37 @@ export function GameOverlay() {
       );
     };
     window.addEventListener("resize", onResize);
+    const debug = window as unknown as {
+      __pipeDebug?: {
+        jump: () => void;
+        slide: () => void;
+        state: () => {
+          phase: string;
+          jumpY: number;
+          jumpV: number;
+          sliding: boolean;
+          slideUntil: number;
+          trap: string | null;
+          dist: number;
+        };
+      };
+    };
+    debug.__pipeDebug = {
+      jump: () => useGameStore.getState().requestJump(),
+      slide: () => useGameStore.getState().requestSlide(),
+      state: () => {
+        const s = useGameStore.getState();
+        return {
+          phase: s.phase,
+          jumpY: s.jumpY,
+          jumpV: s.jumpV,
+          sliding: s.sliding,
+          slideUntil: s.slideUntil,
+          trap: s.trapdoor?.outcome ?? null,
+          dist: Math.round(s.distance),
+        };
+      },
+    };
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
@@ -112,7 +152,12 @@ export function GameOverlay() {
     const ok = await requestGyroPermission();
     gyroControl.enabled = ok || true;
     setGyroOn(true);
+    setGyroOverlayOn(true);
     useGameStore.getState().setTilt(0, "gyro");
+  };
+
+  const toggleGyroOverlay = () => {
+    setGyroOverlayOn((on) => !on);
   };
 
   const startRun = async () => {
@@ -121,7 +166,7 @@ export function GameOverlay() {
     useGameStore.getState().startGame();
   };
 
-  const showGyroPip = (gyroOn || inputMode === "gyro") && !trackingOn;
+  const showGyroPip = gyroOverlayOn && !trackingOn;
   const hudRightPad =
     trackingOn || showGyroPip
       ? "pr-[min(48vw,200px)] sm:pr-[220px]"
@@ -225,6 +270,15 @@ export function GameOverlay() {
                   </div>
                 </>
               )}
+              {performance.now() < magnetUntil && (
+                <Sparkles className="size-3.5 text-[var(--color-primary)]" />
+              )}
+              {performance.now() < shieldUntil && (
+                <Shield className="size-3.5 text-[var(--color-fg)]" />
+              )}
+              {performance.now() < overdriveUntil && (
+                <Zap className="size-3.5 text-[var(--color-accent)]" />
+              )}
             </Glass>
             <Glass className="px-2.5 sm:px-3 py-1 text-[10px] sm:text-xs text-[var(--color-muted)]">
               {Math.floor(distance)}m · {speed.toFixed(0)} ·{" "}
@@ -240,27 +294,42 @@ export function GameOverlay() {
             </Glass>
           </div>
 
-          <button
-            type="button"
-            className="liquid-glass-btn !min-h-11 !min-w-11 !px-3 !py-2"
-            aria-label={phase === "paused" ? "Resume" : "Pause"}
-            onClick={() =>
-              useGameStore
-                .getState()
-                .setPhase(phase === "paused" ? "playing" : "paused")
-            }
-          >
-            {phase === "paused" ? (
-              <Play className="size-4" />
-            ) : (
-              <Pause className="size-4" />
-            )}
-          </button>
+          <div className="flex items-start gap-2">
+            <button
+              type="button"
+              className={`liquid-glass-btn !min-h-11 !min-w-11 !px-3 !py-2 ${
+                gyroOverlayOn ? "text-[var(--color-primary)]" : ""
+              }`}
+              aria-label={
+                gyroOverlayOn ? "Hide gyro overlay" : "Show gyro overlay"
+              }
+              aria-pressed={gyroOverlayOn}
+              onClick={toggleGyroOverlay}
+            >
+              <PictureInPicture2 className="size-4" />
+            </button>
+            <button
+              type="button"
+              className="liquid-glass-btn !min-h-11 !min-w-11 !px-3 !py-2"
+              aria-label={phase === "paused" ? "Resume" : "Pause"}
+              onClick={() =>
+                useGameStore
+                  .getState()
+                  .setPhase(phase === "paused" ? "playing" : "paused")
+              }
+            >
+              {phase === "paused" ? (
+                <Play className="size-4" />
+              ) : (
+                <Pause className="size-4" />
+              )}
+            </button>
+          </div>
         </div>
       )}
 
       {showPads && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-between px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 z-20">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 z-20">
           <button
             type="button"
             data-ui
@@ -282,6 +351,32 @@ export function GameOverlay() {
           >
             <ChevronLeft className="size-8" />
           </button>
+          <div className="flex flex-col gap-2 pb-1">
+            <button
+              type="button"
+              data-ui
+              className="tilt-pad pointer-events-auto !h-14 !w-14 sm:!h-16 sm:!w-16"
+              aria-label="Jump"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                useGameStore.getState().requestJump();
+              }}
+            >
+              <ChevronUp className="size-7" />
+            </button>
+            <button
+              type="button"
+              data-ui
+              className="tilt-pad pointer-events-auto !h-14 !w-14 sm:!h-16 sm:!w-16"
+              aria-label="Duck"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                useGameStore.getState().requestSlide();
+              }}
+            >
+              <ChevronDown className="size-7" />
+            </button>
+          </div>
           <button
             type="button"
             data-ui
@@ -338,7 +433,7 @@ export function GameOverlay() {
                   </span>
                 </span>
                 <span className="text-[var(--color-primary)] font-semibold shrink-0">
-                  {hatchCue ? hatchLabel : "Lean into trapdoors"}
+                  {hatchCue ? hatchLabel : "Swipe ↑ jump · ↓ duck"}
                 </span>
               </div>
               <div className="tilt-meter">
@@ -413,8 +508,9 @@ export function GameOverlay() {
               Pipe Tilt
             </h1>
             <p className="text-[var(--color-muted)] text-sm sm:text-base leading-relaxed mb-5">
-              Spin a neon pipe with your head, hands, phone, or headset. Collect
-              coins, drop through trapdoors, dodge Tunnel Rush gates.
+              Spin a neon pipe with your head, hands, phone, or headset. Swipe
+              up to jump low bars, swipe down to duck under hanging gates.
+              Reverse-swipe stands you back up — then jump or duck from there.
             </p>
             <div className="grid grid-cols-4 gap-2 mb-5 text-center">
               {[
@@ -465,10 +561,23 @@ export function GameOverlay() {
               <button
                 type="button"
                 className="liquid-glass-btn w-full"
+                aria-pressed={gyroOverlayOn}
+                onClick={toggleGyroOverlay}
+              >
+                <PictureInPicture2 className="size-4" />
+                {gyroOverlayOn ? "Gyro Overlay On" : "Show Gyro Overlay"}
+              </button>
+              <button
+                type="button"
+                className="liquid-glass-btn w-full"
                 onClick={() => void enableGyro()}
               >
                 <Smartphone className="size-4" />
-                {gyroOn ? "Gyro Enabled · overlay on" : "Enable Gyro Tilt"}
+                {gyroOn
+                  ? gyroOverlayOn
+                    ? "Gyro On · overlay on"
+                    : "Gyro On · overlay off"
+                  : "Enable Gyro Tilt"}
               </button>
               {(xr.supported || xrSupported) && (
                 <button
@@ -484,8 +593,8 @@ export function GameOverlay() {
               )}
             </div>
             <p className="mt-4 text-center text-[11px] sm:text-xs text-[var(--color-muted)] leading-relaxed">
-              Desktop: A/D · Mobile: pads / drag / gyro · XR: headset roll
-              {gyroOn && !trackingOn
+              Desktop: A/D lean · W/↑ jump · S/↓ duck · Mobile: swipe / pads
+              {showGyroPip
                 ? " · Phone overlay stays world-upright as you tilt"
                 : ""}
             </p>
@@ -515,6 +624,23 @@ export function GameOverlay() {
                 <Headset className="size-4" /> Exit XR
               </button>
             )}
+            <button
+              type="button"
+              className="liquid-glass-btn w-full mb-2"
+              aria-pressed={gyroOverlayOn}
+              onClick={toggleGyroOverlay}
+            >
+              <PictureInPicture2 className="size-4" />
+              {gyroOverlayOn ? "Hide Gyro Overlay" : "Show Gyro Overlay"}
+            </button>
+            <button
+              type="button"
+              className="liquid-glass-btn w-full mb-2"
+              onClick={() => void enableGyro()}
+            >
+              <Smartphone className="size-4" />
+              {gyroOn ? "Gyro On" : "Enable Gyro Tilt"}
+            </button>
             <button
               type="button"
               className="liquid-glass-btn liquid-glass-btn-accent w-full"

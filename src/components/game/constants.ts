@@ -9,13 +9,13 @@ export const PLAYER_MAX_ARC_FRAC = 0.25;
 /** Radians: how far around the pipe the runner can lean. */
 export const PLAYER_MAX_ANGLE = PLAYER_MAX_ARC_FRAC * Math.PI * 2;
 /** How fast the runner slides toward the tilt target. */
-export const PLAYER_SLIDE = 3.75;
+export const PLAYER_SLIDE = 4.4;
 /** Spring that pulls the runner back toward the bottom of the pipe. */
-export const PLAYER_RETURN = 2.1;
+export const PLAYER_RETURN = 2.35;
 /** Pipe spin rate from character offset (rad/s per rad of player lean). */
-export const PIPE_FROM_PLAYER = 2.9;
+export const PIPE_FROM_PLAYER = 3.05;
 /** Light pipe assist from raw input. */
-export const PIPE_INPUT_ASSIST = 0.175;
+export const PIPE_INPUT_ASSIST = 0.2;
 
 export const FLIP_THRESHOLD = 0.82;
 export const FLIP_HOLD = 0.55;
@@ -44,7 +44,8 @@ export const PLAYER_Z = 0;
 export const FOG_NEAR = 120;
 export const FOG_FAR = 480;
 export const CAMERA_FAR = 660;
-export const COIN_POOL = 48;
+export const COIN_POOL = 128;
+export const GEM_POOL = 12;
 /** Spacing along the pipe between coins in a trail (world units). */
 export const COIN_SPACING_Z = 3.4;
 /** Tunnel Rush–style blockers: spikes, gates, walls, spinners, sliders. */
@@ -53,7 +54,27 @@ export const RING_POOL = 20;
 export const BLOCK_POOL = 24;
 export const GATE_POOL = 16;
 export const SPINNER_POOL = 12;
-export const SLIDER_POOL = 16;
+export const SLIDER_POOL = 12;
+export const HURDLE_POOL = 16;
+export const LIMBO_POOL = 16;
+
+/** Jump / duck (local-up from the pipe wall). Modest hop — clears a low bar. */
+export const JUMP_V0 = 7.6;
+export const JUMP_G = 24;
+/** Auto-stand after this if the player doesn't reverse-swipe. */
+export const SLIDE_MS = 780;
+/** Hurdle occupies this much local-up from the wall — jump to clear. */
+export const HURDLE_TOP = 0.7;
+/** Limbo bar starts this high — duck so your head stays below it. */
+export const LIMBO_BOTTOM = 0.82;
+export const STAND_HEIGHT = 1.38;
+export const SLIDE_HEIGHT = 0.46;
+
+export const MAGNET_MS = 8000;
+export const SHIELD_MS = 12000;
+export const OVERDRIVE_MS = 6000;
+export const NEAR_MISS_SCORE = 40;
+export const PERFECT_HATCH_SCORE = 140;
 
 export const COLORS = {
   pipeGlass: "#7ec8ff",

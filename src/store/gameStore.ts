@@ -1,9 +1,11 @@
 import { create } from "zustand";
+import { sfxPowerup } from "@/lib/audio";
 
 export type GamePhase = "menu" | "calibrating" | "playing" | "paused" | "dead";
 export type InputMode = "face" | "hand" | "xr" | "keyboard" | "touch" | "gyro";
 export type SurfaceMode = "inside" | "outside";
 export type TrapdoorOutcome = "pending" | "flipping" | "done";
+export type Powerup = "magnet" | "shield" | "overdrive";
 
 export type TrackingStatus = {
   faceReady: boolean;
@@ -101,6 +103,15 @@ type GameState = {
   lastCoinBurst: number;
   lastHitBurst: number;
   lastFlipAt: number;
+  lastNearMiss: number;
+  magnetUntil: number;
+  shieldUntil: number;
+  overdriveUntil: number;
+  /** Height along the wall normal (0 = feet on the pipe). */
+  jumpY: number;
+  jumpV: number;
+  sliding: boolean;
+  slideUntil: number;
   runId: number;
 
   setPhase: (phase: GamePhase) => void;
@@ -137,6 +148,12 @@ type GameState = {
   setXrSupported: (v: boolean) => void;
   triggerCoinJuice: (combo: number) => void;
   triggerFlipJuice: () => void;
+  triggerNearMiss: () => void;
+  grantPower: (kind: Powerup) => void;
+  requestJump: () => void;
+  requestSlide: () => void;
+  setJumpState: (y: number, v: number) => void;
+  setSliding: (on: boolean, until?: number) => void;
   resetRun: () => void;
   startGame: () => void;
   loadHighScore: () => void;
@@ -145,6 +162,9 @@ type GameState = {
 
 const HS_KEY = "pipe-tilt-highscore-v1";
 let floaterId = 1;
+
+/** One-shot jump / duck requests from swipe, keys, or HUD pads. */
+export const vaultInput = { jump: false, slide: false };
 
 export const useGameStore = create<GameState>((set, get) => ({
   phase: "menu",
@@ -192,6 +212,14 @@ export const useGameStore = create<GameState>((set, get) => ({
   lastCoinBurst: 0,
   lastHitBurst: 0,
   lastFlipAt: 0,
+  lastNearMiss: 0,
+  magnetUntil: 0,
+  shieldUntil: 0,
+  overdriveUntil: 0,
+  jumpY: 0,
+  jumpV: 0,
+  sliding: false,
+  slideUntil: 0,
   runId: 0,
 
   setPhase: (phase) => set({ phase }),
@@ -206,7 +234,9 @@ export const useGameStore = create<GameState>((set, get) => ({
   addCoin: (n = 1) => {
     const s = get();
     const combo = s.combo + n;
-    const gained = n * 10 * Math.min(combo, 20);
+    const now = performance.now();
+    const fever = now < s.overdriveUntil ? 2 : 1;
+    const gained = Math.round(n * 10 * Math.min(combo, 20) * fever);
     set({
       coins: s.coins + n,
       combo,
@@ -214,8 +244,11 @@ export const useGameStore = create<GameState>((set, get) => ({
       score: s.score + gained,
     });
     get().triggerCoinJuice(combo);
-    get().pushFloater(`+${gained}`, "#ffd166");
-    if (combo >= 5 && combo % 5 === 0) {
+    get().pushFloater(`+${gained}`, fever > 1 ? "#ff6b9d" : "#ffd166");
+    if (combo === 10) get().grantPower("magnet");
+    else if (combo === 16) get().grantPower("shield");
+    else if (combo === 22) get().grantPower("overdrive");
+    else if (combo >= 5 && combo % 5 === 0) {
       get().pushFloater(`${combo}× COMBO`, "#2ee6c5");
     }
   },
@@ -245,9 +278,28 @@ export const useGameStore = create<GameState>((set, get) => ({
     })),
   hitObstacle: () => {
     const s = get();
-    if (performance.now() < s.invincibleUntil) return;
-    if (performance.now() < s.hitStopUntil) return;
+    const now = performance.now();
+    if (now < s.invincibleUntil) return;
+    if (now < s.hitStopUntil) return;
     if (s.trapdoor?.outcome === "flipping") return;
+    if (now < s.overdriveUntil) {
+      s.addTrauma(0.12);
+      s.setFlash(0.2, "#ff6b9d");
+      s.pushFloater("PHASED", "#ff6b9d");
+      return;
+    }
+    if (now < s.shieldUntil) {
+      set({
+        shieldUntil: 0,
+        invincibleUntil: now + 900,
+      });
+      s.setFlash(0.55, "#eef3ff");
+      s.addTrauma(0.28);
+      s.setHitStop(55);
+      s.setFovPunch(0.2);
+      s.pushFloater("BLOCKED!", "#eef3ff");
+      return;
+    }
     damagePlayer("HIT!", false);
   },
   fallOff: () => {
@@ -295,7 +347,55 @@ export const useGameStore = create<GameState>((set, get) => ({
     get().setFovPunch(0.35);
     set({ lastFlipAt: performance.now() });
   },
-  resetRun: () =>
+  triggerNearMiss: () => {
+    const now = performance.now();
+    const s = get();
+    if (now - s.lastNearMiss < 380) return;
+    const bonus = 40 + Math.min(s.combo, 12) * 2;
+    set({
+      lastNearMiss: now,
+      score: s.score + bonus,
+    });
+    s.addTrauma(0.07);
+    s.setFlash(0.12, "#2ee6c5");
+    s.pushFloater(`CLOSE! +${bonus}`, "#2ee6c5");
+  },
+  grantPower: (kind) => {
+    const now = performance.now();
+    if (kind === "magnet") {
+      set((s) => ({ magnetUntil: Math.max(s.magnetUntil, now + 8000) }));
+      get().pushFloater("MAGNET!", "#2ee6c5");
+      get().setFlash(0.28, "#2ee6c5");
+      sfxPowerup();
+    } else if (kind === "shield") {
+      set((s) => ({ shieldUntil: Math.max(s.shieldUntil, now + 12000) }));
+      get().pushFloater("SHIELD!", "#eef3ff");
+      get().setFlash(0.28, "#eef3ff");
+      sfxPowerup();
+    } else {
+      set((s) => ({ overdriveUntil: Math.max(s.overdriveUntil, now + 6000) }));
+      get().pushFloater("OVERDRIVE!", "#ff6b9d");
+      get().setFlash(0.42, "#ff6b9d");
+      get().setFovPunch(0.42);
+      get().addTrauma(0.22);
+      sfxPowerup();
+    }
+  },
+  requestJump: () => {
+    if (get().phase === "playing") vaultInput.jump = true;
+  },
+  requestSlide: () => {
+    if (get().phase === "playing") vaultInput.slide = true;
+  },
+  setJumpState: (jumpY, jumpV) => set({ jumpY, jumpV }),
+  setSliding: (sliding, until) =>
+    set({
+      sliding,
+      slideUntil: until ?? (sliding ? get().slideUntil : 0),
+    }),
+  resetRun: () => {
+    vaultInput.jump = false;
+    vaultInput.slide = false;
     set((s) => ({
       score: 0,
       coins: 0,
@@ -326,8 +426,17 @@ export const useGameStore = create<GameState>((set, get) => ({
       lastCoinBurst: 0,
       lastHitBurst: 0,
       lastFlipAt: 0,
+      lastNearMiss: 0,
+      magnetUntil: 0,
+      shieldUntil: 0,
+      overdriveUntil: 0,
+      jumpY: 0,
+      jumpV: 0,
+      sliding: false,
+      slideUntil: 0,
       runId: s.runId + 1,
-    })),
+    }));
+  },
   startGame: () => {
     get().resetRun();
     set({ phase: "playing" });

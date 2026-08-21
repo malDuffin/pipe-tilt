@@ -10,14 +10,14 @@ export function Effects() {
   const dust = useRef<THREE.Points>(null);
   const dustGeo = useMemo(() => {
     const g = new THREE.BufferGeometry();
-    const n = 120;
+    const n = 220;
     const pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = PIPE_RADIUS * (0.25 + Math.random() * 0.6);
+      const r = PIPE_RADIUS * (0.2 + Math.random() * 0.85);
       pos[i * 3] = Math.cos(a) * r;
       pos[i * 3 + 1] = Math.sin(a) * r;
-      pos[i * 3 + 2] = -Math.random() * 70;
+      pos[i * 3 + 2] = -Math.random() * 140;
     }
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     return g;
@@ -26,9 +26,9 @@ export function Effects() {
     () =>
       new THREE.PointsMaterial({
         color: "#9ad4ff",
-        size: 0.08,
+        size: 0.11,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.62,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         sizeAttenuation: true,
@@ -49,7 +49,7 @@ export function Effects() {
         const r = PIPE_RADIUS * (0.25 + Math.random() * 0.6);
         arr[i * 3] = Math.cos(a) * r;
         arr[i * 3 + 1] = Math.sin(a) * r;
-        arr[i * 3 + 2] = -70 - Math.random() * 20;
+        arr[i * 3 + 2] = -140 - Math.random() * 30;
       }
     }
     dust.current.geometry.attributes.position.needsUpdate = true;
@@ -153,13 +153,14 @@ export function SpeedLines() {
   const mats = useMemo(
     () =>
       Array.from(
-        { length: 12 },
+        { length: 18 },
         () =>
           new THREE.MeshBasicMaterial({
             color: "#7ec8ff",
             transparent: true,
-            opacity: 0.25,
+            opacity: 0.28,
             depthWrite: false,
+            blending: THREE.AdditiveBlending,
           }),
       ),
     [],
@@ -167,22 +168,26 @@ export function SpeedLines() {
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
-    const { speed, phase, surfaceBlend } = useGameStore.getState();
+    const { speed, phase, surfaceBlend, overdriveUntil } = useGameStore.getState();
     if (!lines.current) return;
-    const active = phase === "playing" && speed > 16;
+    const od = performance.now() < overdriveUntil;
+    const active = phase === "playing" && speed > 14;
     const t = performance.now() * 0.001;
     lines.current.children.forEach((c, i) => {
       const m = c as THREE.Mesh;
       m.visible = active;
       if (!active) return;
-      const z = ((t * speed * 0.35 + i * 3.7) % 40) - 8;
+      const z = ((t * speed * 0.42 + i * 3.1) % 48) - 8;
       m.position.set(
-        (i % 2 === 0 ? -1 : 1) * (2.2 + (i % 3) * 0.4),
-        ((i * 0.7) % 2.4) - 1.2 + surfaceBlend * 2.2,
+        (i % 2 === 0 ? -1 : 1) * (1.8 + (i % 4) * 0.38),
+        ((i * 0.7) % 2.6) - 1.3 + surfaceBlend * 2.2,
         -z,
       );
-      mats[i]!.opacity = 0.12 + Math.min(0.35, (speed - 14) * 0.02);
-      mats[i]!.color.set(surfaceBlend > 0.5 ? "#ff8ab5" : "#7ec8ff");
+      mats[i]!.opacity =
+        (od ? 0.22 : 0.1) + Math.min(0.4, (speed - 14) * 0.022);
+      mats[i]!.color.set(
+        od ? "#ff6b9d" : surfaceBlend > 0.5 ? "#ff8ab5" : "#7ec8ff",
+      );
     });
   });
 
@@ -190,7 +195,7 @@ export function SpeedLines() {
     <group ref={lines}>
       {mats.map((mat, i) => (
         <mesh key={i} material={mat}>
-          <boxGeometry args={[0.03, 0.03, 2.4]} />
+          <boxGeometry args={[0.045, 0.045, 3.2]} />
         </mesh>
       ))}
     </group>

@@ -13,7 +13,10 @@ export function Player() {
   const group = useRef<THREE.Group>(null);
   const body = useRef<THREE.Group>(null);
   const halo = useRef<THREE.Mesh>(null);
-  const trail = useRef<THREE.Points>(null);
+  const leftLeg = useRef<THREE.Mesh>(null);
+  const rightLeg = useRef<THREE.Mesh>(null);
+  const leftArm = useRef<THREE.Mesh>(null);
+  const rightArm = useRef<THREE.Mesh>(null);
   const bob = useRef(0);
   const stretch = useRef(1);
   const displayAngle = useRef(0);
@@ -29,8 +32,8 @@ export function Player() {
     return {
       body: mk("#f7fbff"),
       bodyOut: mk("#e8fff8"),
-      visor: mk("#1a2a44"),
-      accent: mk("#2ee6c5"),
+      visor: mk("#0c1a30"),
+      accent: new THREE.MeshBasicMaterial({ color: "#2ee6c5" }),
       skin: mk("#ffe8d6"),
       pack: mk("#141c30"),
       tail: mk("#ff6b9d"),
@@ -51,22 +54,24 @@ export function Player() {
     const g = new THREE.BufferGeometry();
     g.setAttribute(
       "position",
-      new THREE.BufferAttribute(new Float32Array(60 * 3), 3),
+      new THREE.BufferAttribute(new Float32Array(28 * 3), 3),
     );
     return g;
   }, []);
   const trailMat = useMemo(
     () =>
-      new THREE.PointsMaterial({
+      new THREE.LineBasicMaterial({
         color: "#2ee6c5",
-        size: 0.14,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.85,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-        sizeAttenuation: true,
       }),
     [],
+  );
+  const trailLine = useMemo(
+    () => new THREE.Line(trailGeo, trailMat),
+    [trailGeo, trailMat],
   );
 
   useFrame((_, rawDt) => {
@@ -80,6 +85,8 @@ export function Player() {
       lastFlipAt,
       trapdoor,
       flipSettle,
+      jumpY,
+      sliding,
     } = useGameStore.getState();
     bob.current += dt * (8 + Math.min(6, speed * 0.15));
     if (!group.current) return;
@@ -107,11 +114,7 @@ export function Player() {
     const py = p.y;
     const wa = p.angle;
 
-    group.current.position.set(
-      px,
-      py + Math.sin(bob.current) * (flipping ? 0.006 : 0.03),
-      0.4,
-    );
+    group.current.position.set(px, py, 0.4);
 
     const feetAng = wa + b * Math.PI;
     group.current.rotation.set(0, 0, feetAng);
@@ -129,26 +132,41 @@ export function Player() {
 
     if (body.current) {
       body.current.rotation.z = a * 0.08;
-      body.current.rotation.x = 0;
       const mid = flipping ? Math.sin(flipT * Math.PI) : 0;
       const flipBoost =
         performance.now() - lastFlipAt < 500
           ? 1 + (1 - (performance.now() - lastFlipAt) / 500) * 0.18
           : 1;
-      const sizeBoost = 1 + b * 0.12;
-      const targetStretch =
-        phase === "playing"
-          ? (1 +
-              Math.min(0.18, (speed - 12) * 0.008) * flipBoost +
-              mid * 0.12) *
-            sizeBoost
-          : 1;
-      stretch.current +=
-        (targetStretch - stretch.current) * (1 - Math.exp(-12 * dt));
-      const sy = stretch.current;
-      const sx = 1 / Math.sqrt(sy / sizeBoost);
-      body.current.scale.set(sx * sizeBoost, sy, sx * sizeBoost);
-      body.current.position.y = Math.sin(bob.current * 2) * 0.03;
+      const sizeBoost =
+        1 +
+        b * 0.12 +
+        (performance.now() < useGameStore.getState().overdriveUntil ? 0.08 : 0);
+      if (sliding) {
+        body.current.rotation.x = 1.22;
+        body.current.position.y = 0.1;
+        body.current.position.z = 0.42;
+        const k = 1 - Math.exp(-20 * dt);
+        stretch.current += (0.48 - stretch.current) * k;
+        body.current.scale.set(1.28 * sizeBoost, stretch.current, 1.55);
+      } else {
+        body.current.rotation.x = jumpY > 0.2 ? -0.22 : 0;
+        body.current.position.z = jumpY > 0.15 ? -0.08 : 0;
+        const targetStretch =
+          phase === "playing"
+            ? (1 +
+                Math.min(0.18, (speed - 12) * 0.008) * flipBoost +
+                mid * 0.12 +
+                jumpY * 0.1) *
+              sizeBoost
+            : 1;
+        stretch.current +=
+          (targetStretch - stretch.current) * (1 - Math.exp(-12 * dt));
+        const sy = stretch.current;
+        const sx = 1 / Math.sqrt(sy / sizeBoost);
+        body.current.scale.set(sx * sizeBoost, sy, sx * sizeBoost);
+        const bobY = Math.sin(bob.current * 2) * (jumpY > 0.1 ? 0.01 : 0.03);
+        body.current.position.y = jumpY + bobY;
+      }
     }
 
     const invincible = performance.now() < invincibleUntil;
@@ -167,24 +185,57 @@ export function Player() {
         b,
         feetAng,
         visible: group.current.visible,
+        jumpY,
+        sliding,
       };
     }
 
-    if (trail.current) {
-      const arr = trail.current.geometry.attributes.position
-        .array as Float32Array;
-      for (let i = 0; i < 60; i++) {
-        arr[i * 3] = (Math.random() - 0.5) * 0.4;
-        arr[i * 3 + 1] = 0.2 + Math.random() * 0.45;
-        arr[i * 3 + 2] = -0.15 - Math.random() * (0.9 + speed * 0.04);
+    if (leftLeg.current && rightLeg.current) {
+      if (sliding) {
+        leftLeg.current.rotation.x = 0.08;
+        rightLeg.current.rotation.x = 0.08;
+      } else if (jumpY > 0.08) {
+        const tuck = Math.min(1, jumpY * 0.9);
+        leftLeg.current.rotation.x = 0.55 + tuck * 0.7;
+        rightLeg.current.rotation.x = -0.35 - tuck * 0.5;
+      } else {
+        const gait = Math.sin(bob.current) * 0.72;
+        leftLeg.current.rotation.x = 0.5 + gait;
+        rightLeg.current.rotation.x = -0.5 - gait;
       }
-      trail.current.geometry.attributes.position.needsUpdate = true;
+    }
+    if (leftArm.current && rightArm.current) {
+      if (sliding) {
+        leftArm.current.rotation.x = 0.85;
+        rightArm.current.rotation.x = 0.85;
+      } else if (jumpY > 0.08) {
+        leftArm.current.rotation.x = -0.85;
+        rightArm.current.rotation.x = -0.7;
+      } else {
+        const swing = Math.sin(bob.current) * 0.45;
+        leftArm.current.rotation.x = 0.2 - swing;
+        rightArm.current.rotation.x = -0.2 + swing;
+      }
+    }
+
+    if (trailLine) {
+      const arr = trailLine.geometry.attributes.position
+        .array as Float32Array;
+      const len = 0.16 + speed * 0.012;
+      for (let i = 0; i < 28; i++) {
+        const u = i / 27;
+        arr[i * 3] = Math.sin(bob.current * 2 + i * 0.4) * 0.04 * u;
+        arr[i * 3 + 1] = 0.32 + u * 0.08;
+        arr[i * 3 + 2] = u * len * 28 * 0.22;
+      }
+      trailLine.geometry.attributes.position.needsUpdate = true;
+      trailLine.geometry.computeBoundingSphere();
       trailMat.color.lerpColors(
         new THREE.Color("#2ee6c5"),
-        new THREE.Color("#7dffe0"),
+        new THREE.Color("#ff6b9d"),
         b,
       );
-      trailMat.opacity = 0.75 + b * 0.25;
+      trailMat.opacity = 0.55 + b * 0.25 + Math.min(0.3, speed * 0.012);
     }
   });
 
@@ -233,6 +284,7 @@ export function Player() {
           <sphereGeometry args={[0.13, 6, 6]} />
         </mesh>
         <mesh
+          ref={leftLeg}
           position={[-0.18, 0.1, 0.1]}
           rotation={[0.5, 0, 0.08]}
           material={mats.boot}
@@ -241,6 +293,7 @@ export function Player() {
           <capsuleGeometry args={[0.13, 0.36, 3, 6]} />
         </mesh>
         <mesh
+          ref={rightLeg}
           position={[0.18, 0.1, -0.1]}
           rotation={[-0.5, 0, -0.08]}
           material={mats.boot}
@@ -249,6 +302,7 @@ export function Player() {
           <capsuleGeometry args={[0.13, 0.36, 3, 6]} />
         </mesh>
         <mesh
+          ref={leftArm}
           position={[-0.44, 0.62, 0.05]}
           rotation={[0.2, 0, 0.4]}
           material={mats.body}
@@ -257,6 +311,7 @@ export function Player() {
           <capsuleGeometry args={[0.09, 0.34, 3, 6]} />
         </mesh>
         <mesh
+          ref={rightArm}
           position={[0.44, 0.62, 0.05]}
           rotation={[-0.2, 0, -0.4]}
           material={mats.body}
@@ -265,7 +320,7 @@ export function Player() {
           <capsuleGeometry args={[0.09, 0.34, 3, 6]} />
         </mesh>
       </group>
-      <points ref={trail} geometry={trailGeo} material={trailMat} />
+      <primitive object={trailLine} />
     </group>
   );
 }
