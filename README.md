@@ -4,6 +4,8 @@ Neon arcade runner: lean around a giant glass pipe, collect coins, hit trapdoors
 
 Part of [Face For Games](https://FaceForGames.com): accessible browser games with novel inputs. Tracking runs locally in the browser. Video never leaves the device.
 
+First prototype video (21 August 2026): [watch on X](https://x.com/FaceForGames/status/2090897729308295171)
+
 **Controls**
 
 - **Desktop:** A / D or arrow keys to lean. W / ↑ / Space to jump. S / ↓ to duck.
